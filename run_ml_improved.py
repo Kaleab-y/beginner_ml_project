@@ -1,9 +1,9 @@
 """
-Olympic Medal Prediction — IMPROVED VERSION
+Olympic Medal Prediction - IMPROVED VERSION
 ============================================
 Next steps from the Dataquest tutorial:
-  1. Add more predictors (height, weight, age, events, prev_3_medals)
-  2. Engineer new features from athlete_events.csv (experience, gender ratio, etc.)
+  1. Engineer powerful features from athlete_events.csv
+  2. Add more predictors (height, weight, events, prev_3_medals)
   3. Try multiple models (Linear Regression, Random Forest, Gradient Boosting)
   4. Compare all results
 """
@@ -17,282 +17,282 @@ import warnings
 warnings.filterwarnings("ignore")
 
 # ============================================================
-# STEP 1: Engineer new features from athlete-level data
+# STEP 1: Engineer features from athlete-level data
 # ============================================================
 print("=" * 65)
-print("STEP 1: Engineering new features from athlete_events.csv")
+print("STEP 1: Engineering features from athlete_events.csv")
 print("=" * 65)
 
 athletes = pd.read_csv("athlete_events.csv")
-print(f"Athlete-level data: {athletes.shape[0]:,} rows, {athletes.shape[1]} columns")
 
-# --- Feature: Years of experience (how many previous Olympics each athlete attended) ---
-# For each athlete, count how many distinct years they've appeared BEFORE this year
-athlete_experience = (
-    athletes.groupby(["NOC", "Year"])["ID"]
-    .apply(lambda ids: athletes[
-        (athletes["ID"].isin(ids)) & 
-        (athletes["Year"] < ids.name[1])
-    ]["Year"].nunique())
+# Filter to Summer Olympics only (teams.csv is Summer only)
+athletes = athletes[athletes["Season"] == "Summer"].copy()
+print(f"Summer athlete records: {athletes.shape[0]:,}")
+
+# --- 1a. Athlete experience: avg prior Olympics per athlete per team/year ---
+print("  [1/6] Computing athlete experience...")
+# For each athlete, find the first year they appeared
+athlete_first = athletes.groupby("ID")["Year"].min().reset_index()
+athlete_first.columns = ["ID", "first_year"]
+athletes = athletes.merge(athlete_first, on="ID")
+
+# Count distinct prior Olympics each athlete has been to
+athlete_all_years = athletes.groupby("ID")["Year"].apply(set).reset_index()
+athlete_all_years.columns = ["ID", "all_years"]
+athletes = athletes.merge(athlete_all_years, on="ID")
+athletes["prior_olympics_count"] = athletes.apply(
+    lambda row: len([y for y in row["all_years"] if y < row["Year"]]), axis=1
 )
-# That's too slow, let's do it differently
 
-# Count unique Olympics each athlete has been to
-athlete_games = athletes.groupby("ID")["Year"].apply(lambda x: sorted(x.unique()))
+# Team-level avg experience
+avg_experience = (
+    athletes.groupby(["NOC", "Year"])["prior_olympics_count"]
+    .mean()
+    .reset_index()
+    .rename(columns={"prior_olympics_count": "avg_athlete_experience"})
+)
 
-# For each athlete in each year, count how many prior Olympics they attended
-experience_records = []
-for athlete_id, years in athlete_games.items():
-    for i, year in enumerate(years):
-        noc = athletes[athletes["ID"] == athlete_id]["NOC"].iloc[0]
-        experience_records.append({
-            "ID": athlete_id,
-            "NOC": noc,
-            "Year": year,
-            "prior_olympics": i  # number of previous Olympics
-        })
+# --- 1b. Returning athlete ratio ---
+print("  [2/6] Computing returning athlete ratio...")
+athletes["is_returning"] = (athletes["Year"] > athletes["first_year"]).astype(int)
+returning_ratio = (
+    athletes.drop_duplicates(subset=["ID", "Year"])
+    .groupby(["NOC", "Year"])["is_returning"]
+    .mean()
+    .reset_index()
+    .rename(columns={"is_returning": "returning_ratio"})
+)
 
-# This is too slow for 271K records. Let's use a vectorized approach.
-print("  Computing athlete experience features...")
+# --- 1c. Gender ratio ---
+print("  [3/6] Computing gender ratio...")
+gender = (
+    athletes.drop_duplicates(subset=["ID", "Year"])
+    .groupby(["NOC", "Year", "Sex"])["ID"]
+    .nunique()
+    .reset_index()
+)
+gender_pivot = gender.pivot_table(index=["NOC", "Year"], columns="Sex", values="ID", fill_value=0).reset_index()
+gender_pivot.columns.name = None
+if "F" in gender_pivot.columns and "M" in gender_pivot.columns:
+    gender_pivot["female_ratio"] = gender_pivot["F"] / (gender_pivot["F"] + gender_pivot["M"])
+else:
+    gender_pivot["female_ratio"] = 0.0
+gender_pivot = gender_pivot[["NOC", "Year", "female_ratio"]]
 
-# Simpler approach: compute team-level aggregates directly
-# 1. Number of unique sports per team per year
-sports_per_team = (
+# --- 1d. Sport diversity ---
+print("  [4/6] Computing sport diversity...")
+sport_diversity = (
     athletes.groupby(["NOC", "Year"])["Sport"]
     .nunique()
     .reset_index()
     .rename(columns={"Sport": "num_sports"})
 )
 
-# 2. Gender ratio (% female athletes)
-gender_counts = athletes.groupby(["NOC", "Year", "Sex"])["ID"].nunique().reset_index()
-gender_pivot = gender_counts.pivot_table(
-    index=["NOC", "Year"], columns="Sex", values="ID", fill_value=0
-).reset_index()
-gender_pivot.columns.name = None
+# --- 1e. Historical win rate (% of athlete-events that won medals) ---
+print("  [5/6] Computing historical win rate...")
+athletes["won_medal"] = athletes["Medal"].notna().astype(int)
 
-if "F" in gender_pivot.columns and "M" in gender_pivot.columns:
-    gender_pivot["female_ratio"] = gender_pivot["F"] / (gender_pivot["F"] + gender_pivot["M"])
-else:
-    gender_pivot["female_ratio"] = 0
-gender_pivot = gender_pivot[["NOC", "Year", "female_ratio"]]
+# For each team/year, compute the win rate from ALL PRIOR years
+team_years = athletes[["NOC", "Year"]].drop_duplicates().sort_values(["NOC", "Year"])
+historical_win_rates = []
+for _, row in team_years.iterrows():
+    noc, year = row["NOC"], row["Year"]
+    prior = athletes[(athletes["NOC"] == noc) & (athletes["Year"] < year)]
+    if len(prior) > 0:
+        win_rate = prior["won_medal"].mean()
+    else:
+        win_rate = np.nan
+    historical_win_rates.append({"NOC": noc, "Year": year, "hist_win_rate": win_rate})
 
-# 3. Average experience: for each team/year, avg number of prior Olympics per athlete
-print("  Computing average athlete experience (this may take a moment)...")
-athlete_year_counts = athletes.groupby("ID")["Year"].apply(lambda x: list(x.unique())).reset_index()
-athlete_year_counts.columns = ["ID", "years_list"]
+hist_win_rate_df = pd.DataFrame(historical_win_rates)
 
-# Create a mapping of athlete -> first year
-athlete_first_year = athletes.groupby("ID")["Year"].min().reset_index()
-athlete_first_year.columns = ["ID", "first_year"]
-
-# Merge back to get each athlete's first year
-athletes_with_first = athletes.merge(athlete_first_year, on="ID")
-athletes_with_first["is_returning"] = (athletes_with_first["Year"] > athletes_with_first["first_year"]).astype(int)
-
-# Team-level: % of returning athletes
-returning_ratio = (
-    athletes_with_first.groupby(["NOC", "Year"])["is_returning"]
-    .mean()
-    .reset_index()
-    .rename(columns={"is_returning": "returning_athlete_ratio"})
-)
-
-# 4. Number of unique events per team per year
-events_per_team = (
-    athletes.groupby(["NOC", "Year"])["Event"]
+# --- 1f. Team size growth (change from previous Olympics) ---
+print("  [6/6] Computing team size growth...")
+team_sizes = (
+    athletes.drop_duplicates(subset=["ID", "Year"])
+    .groupby(["NOC", "Year"])["ID"]
     .nunique()
     .reset_index()
-    .rename(columns={"Event": "num_events"})
+    .rename(columns={"ID": "team_size"})
+    .sort_values(["NOC", "Year"])
 )
+team_sizes["prev_team_size"] = team_sizes.groupby("NOC")["team_size"].shift(1)
+team_sizes["team_size_growth"] = (
+    (team_sizes["team_size"] - team_sizes["prev_team_size"]) / team_sizes["prev_team_size"]
+)
+team_size_growth = team_sizes[["NOC", "Year", "team_size_growth"]]
 
-print("  Done engineering features!")
-print(f"  - num_sports: number of different sports per team")
-print(f"  - female_ratio: proportion of female athletes")
-print(f"  - returning_athlete_ratio: proportion of athletes with prior Olympic experience")
-print(f"  - num_events: number of events entered")
+print("  Done! 6 new features engineered.")
 
 # ============================================================
-# STEP 2: Load teams data and merge new features
+# STEP 2: Load teams.csv and merge all features
 # ============================================================
 print("\n" + "=" * 65)
-print("STEP 2: Merging engineered features with teams data")
+print("STEP 2: Merging features into teams data")
 print("=" * 65)
 
 teams = pd.read_csv("teams.csv")
-print(f"Original teams data: {teams.shape}")
+print(f"Original: {teams.shape[0]} rows, {teams.shape[1]} columns")
 
-# Merge new features (use NOC=team, Year=year), dropping merge keys after each
-for feature_df in [sports_per_team, gender_pivot, returning_ratio, events_per_team]:
-    teams = teams.merge(feature_df, left_on=["team", "year"], right_on=["NOC", "Year"], how="left")
+# Merge all engineered features
+feature_dfs = [
+    avg_experience, returning_ratio, gender_pivot,
+    sport_diversity, hist_win_rate_df, team_size_growth
+]
+
+for fdf in feature_dfs:
+    teams = teams.merge(fdf, left_on=["team", "year"], right_on=["NOC", "Year"], how="left")
     teams = teams.drop(columns=["NOC", "Year"], errors="ignore")
 
-print(f"Enhanced teams data: {teams.shape}")
-print(f"\nAll columns: {list(teams.columns)}")
+print(f"Enhanced: {teams.shape[0]} rows, {teams.shape[1]} columns")
+print(f"\nNew columns added:")
+new_cols = ["avg_athlete_experience", "returning_ratio", "female_ratio",
+            "num_sports", "hist_win_rate", "team_size_growth"]
+for col in new_cols:
+    non_null = teams[col].notna().sum()
+    print(f"  {col:30s}  ({non_null} non-null values)")
 
 # ============================================================
-# STEP 3: Select ALL useful features (expanded set)
+# STEP 3: Correlation analysis
 # ============================================================
 print("\n" + "=" * 65)
-print("STEP 3: Expanded feature set")
+print("STEP 3: Feature correlations with medals")
 print("=" * 65)
 
-all_features = ["athletes", "age", "height", "weight", "prev_medals", "prev_3_medals",
-                 "events", "num_sports", "female_ratio", "returning_athlete_ratio", "num_events"]
+all_features = [
+    "athletes", "prev_medals", "prev_3_medals", "age", "height", "weight",
+    "events", "num_sports", "female_ratio", "returning_ratio",
+    "avg_athlete_experience", "hist_win_rate", "team_size_growth"
+]
 
-# Check correlations with medals
 numeric_data = teams[all_features + ["medals"]].dropna()
 correlations = numeric_data.corr(numeric_only=True)["medals"].drop("medals").sort_values(ascending=False)
-print("\nCorrelations with medals (all features):")
-print(correlations.to_string())
+print()
+for feat, corr in correlations.items():
+    bar = "#" * int(abs(corr) * 40)
+    sign = "+" if corr >= 0 else "-"
+    print(f"  {feat:30s} {corr:+.4f}  {sign}{bar}")
 
 # ============================================================
-# STEP 4: Clean data and split
+# STEP 4: Clean and split
 # ============================================================
 print("\n" + "=" * 65)
-print("STEP 4: Data cleaning and splitting")
+print("STEP 4: Cleaning and splitting data")
 print("=" * 65)
 
-# Keep relevant columns
 keep_cols = ["team", "country", "year"] + all_features + ["medals"]
 teams_clean = teams[[c for c in keep_cols if c in teams.columns]].copy()
 teams_clean = teams_clean.dropna()
 
-print(f"Clean dataset: {teams_clean.shape}")
-
 train = teams_clean[teams_clean["year"] < 2012].copy()
 test = teams_clean[teams_clean["year"] >= 2012].copy()
-print(f"Train: {train.shape}  |  Test: {test.shape}")
+print(f"Clean data: {teams_clean.shape[0]} rows")
+print(f"Train: {train.shape[0]} rows (before 2012)")
+print(f"Test:  {test.shape[0]} rows (2012+)")
 
 # ============================================================
-# STEP 5: Train multiple models and compare
+# STEP 5: Train and compare models
 # ============================================================
 print("\n" + "=" * 65)
-print("STEP 5: Training and comparing models")
+print("STEP 5: Model comparison")
 print("=" * 65)
 
-# --- Model configurations to try ---
+# Feature groups
+original_feats = ["athletes", "prev_medals"]
+expanded_feats = ["athletes", "prev_medals", "prev_3_medals", "events", "height", "weight", "age"]
+new_feats = ["avg_athlete_experience", "returning_ratio", "female_ratio",
+             "num_sports", "hist_win_rate", "team_size_growth"]
+best_corr_feats = ["prev_medals", "prev_3_medals", "athletes", "events",
+                    "num_sports", "hist_win_rate"]
+
 configs = [
-    {
-        "name": "1. Original (LinearReg, 2 features)",
-        "model": LinearRegression(),
-        "features": ["athletes", "prev_medals"],
-    },
-    {
-        "name": "2. LinearReg + more features",
-        "model": LinearRegression(),
-        "features": ["athletes", "prev_medals", "prev_3_medals", "age", "height", "weight", "events"],
-    },
-    {
-        "name": "3. LinearReg + ALL features",
-        "model": LinearRegression(),
-        "features": all_features,
-    },
-    {
-        "name": "4. Random Forest (2 features)",
-        "model": RandomForestRegressor(n_estimators=100, random_state=42, min_samples_leaf=5),
-        "features": ["athletes", "prev_medals"],
-    },
-    {
-        "name": "5. Random Forest + ALL features",
-        "model": RandomForestRegressor(n_estimators=100, random_state=42, min_samples_leaf=5),
-        "features": all_features,
-    },
-    {
-        "name": "6. Gradient Boosting + ALL features",
-        "model": GradientBoostingRegressor(n_estimators=200, max_depth=4, random_state=42, learning_rate=0.1),
-        "features": all_features,
-    },
+    ("1. Original (LinReg, 2 feats)", LinearRegression(), original_feats),
+    ("2. LinReg + expanded feats", LinearRegression(), expanded_feats),
+    ("3. LinReg + NEW athlete feats", LinearRegression(), original_feats + new_feats),
+    ("4. LinReg + best correlated", LinearRegression(), best_corr_feats),
+    ("5. RandomForest (2 feats)", RandomForestRegressor(n_estimators=150, max_depth=10, min_samples_leaf=5, random_state=42), original_feats),
+    ("6. RandomForest + NEW feats", RandomForestRegressor(n_estimators=150, max_depth=10, min_samples_leaf=5, random_state=42), original_feats + new_feats),
+    ("7. RandomForest + best corr", RandomForestRegressor(n_estimators=150, max_depth=10, min_samples_leaf=5, random_state=42), best_corr_feats),
+    ("8. RandomForest + ALL feats", RandomForestRegressor(n_estimators=150, max_depth=10, min_samples_leaf=5, random_state=42), all_features),
+    ("9. GradientBoost + best corr", GradientBoostingRegressor(n_estimators=200, max_depth=4, learning_rate=0.1, random_state=42), best_corr_feats),
+    ("10.GradientBoost + ALL feats", GradientBoostingRegressor(n_estimators=200, max_depth=4, learning_rate=0.1, random_state=42), all_features),
 ]
 
-print(f"\n{'Model':<47} {'MAE':>8}  {'Improvement':>12}")
-print("-" * 70)
+print(f"\n{'#':<36} {'Feats':>5} {'MAE':>8}  {'vs Base':>8}")
+print("-" * 65)
 
 baseline_mae = None
 results = []
 
-for cfg in configs:
-    # Filter to rows that have all needed features
-    feats = cfg["features"]
-    train_subset = train.dropna(subset=feats + ["medals"])
-    test_subset = test.dropna(subset=feats + ["medals"])
+for name, model, feats in configs:
+    tr = train.dropna(subset=feats + ["medals"])
+    te = test.dropna(subset=feats + ["medals"])
 
-    model = cfg["model"]
-    model.fit(train_subset[feats], train_subset["medals"])
-    preds = model.predict(test_subset[feats])
+    model.fit(tr[feats], tr["medals"])
+    preds = model.predict(te[feats])
+    preds = np.maximum(preds, 0).round()
 
-    # Post-process: no negative medals, round to integers
-    preds = np.maximum(preds, 0)
-    preds = np.round(preds)
-
-    mae = mean_absolute_error(test_subset["medals"], preds)
+    mae = mean_absolute_error(te["medals"], preds)
 
     if baseline_mae is None:
         baseline_mae = mae
-        improvement = "  (baseline)"
+        vs = "(baseline)"
     else:
         pct = (baseline_mae - mae) / baseline_mae * 100
-        improvement = f"  {pct:+.1f}%"
+        vs = f"{pct:+.1f}%"
 
-    print(f"{cfg['name']:<47} {mae:>8.4f}{improvement}")
-    results.append({"name": cfg["name"], "mae": mae, "preds": preds, "test": test_subset})
+    print(f"  {name:<34} {len(feats):>5} {mae:>8.4f}  {vs:>8}")
+    results.append({"name": name, "mae": mae, "preds": preds, "test": te, "model": model, "feats": feats})
 
 # ============================================================
-# STEP 6: Best model — detailed analysis
+# STEP 6: Best model analysis
 # ============================================================
 print("\n" + "=" * 65)
-print("STEP 6: Best model — detailed results")
+print("STEP 6: Best model - detailed results")
 print("=" * 65)
 
 best = min(results, key=lambda x: x["mae"])
-print(f"\n>>> Best model: {best['name']} (MAE = {best['mae']:.4f})")
+print(f"\n>>> BEST: {best['name']} (MAE = {best['mae']:.4f})")
+print(f"    Improvement over baseline: {(baseline_mae - best['mae']) / baseline_mae * 100:.1f}%")
 
 best_test = best["test"].copy()
 best_test["predictions"] = best["preds"]
 
-# Show big countries
+# Country predictions
 print("\n--- Predictions for major countries ---")
-for country_code in ["USA", "GBR", "CHN", "RUS", "GER", "AUS", "JPN", "FRA", "KEN", "IND"]:
-    rows = best_test[best_test["team"] == country_code]
+countries = ["USA", "GBR", "CHN", "RUS", "GER", "AUS", "JPN", "FRA", "KEN", "IND", "BRA", "CUB"]
+for code in countries:
+    rows = best_test[best_test["team"] == code]
     if len(rows) > 0:
-        for _, row in rows.iterrows():
-            diff = abs(row["medals"] - row["predictions"])
-            print(f"  {row['country']:20s} ({row['year']:.0f}): "
-                  f"Actual={row['medals']:3.0f}  Predicted={row['predictions']:5.0f}  "
-                  f"Error={diff:4.0f}")
+        for _, r in rows.iterrows():
+            diff = r["medals"] - r["predictions"]
+            print(f"  {r['country']:20s} {r['year']:.0f}: "
+                  f"Actual={r['medals']:3.0f}  Pred={r['predictions']:5.0f}  "
+                  f"Diff={diff:+4.0f}")
 
-# Error ratio by team
-print("\n--- Error ratio by team (best -> worst) ---")
+# Feature importance
+if hasattr(best["model"], "feature_importances_"):
+    print(f"\n--- Feature Importance ---")
+    imps = sorted(zip(best["feats"], best["model"].feature_importances_), key=lambda x: -x[1])
+    for feat, imp in imps:
+        bar = "#" * int(imp * 50)
+        print(f"  {feat:30s} {imp:.4f}  {bar}")
+
+# Error analysis
+print("\n--- Error analysis ---")
 errors = (best_test["medals"] - best_test["predictions"]).abs()
 error_by_team = errors.groupby(best_test["team"]).mean()
 medals_by_team = best_test["medals"].groupby(best_test["team"]).mean()
 error_ratio = error_by_team / medals_by_team
 error_ratio = error_ratio[np.isfinite(error_ratio)]
 
-print("\nTop 5 BEST predicted:")
+print("\nBest predicted (lowest error ratio):")
 for team, ratio in error_ratio.sort_values().head(5).items():
-    print(f"  {team}: {ratio:.4f}")
+    print(f"  {team}: {ratio:.3f}")
 
-print("\nTop 5 WORST predicted:")
+print("\nWorst predicted (highest error ratio):")
 for team, ratio in error_ratio.sort_values().tail(5).items():
-    print(f"  {team}: {ratio:.4f}")
-
-# Feature importance (if available)
-if hasattr(best["test"], "columns") and hasattr(min(results, key=lambda x: x["mae"]), "name"):
-    # Get the best model from configs
-    best_cfg = None
-    for cfg in configs:
-        if cfg["name"] == best["name"]:
-            best_cfg = cfg
-            break
-
-    if best_cfg and hasattr(best_cfg["model"], "feature_importances_"):
-        print(f"\n--- Feature Importance ({best['name']}) ---")
-        importances = best_cfg["model"].feature_importances_
-        feat_imp = sorted(zip(best_cfg["features"], importances), key=lambda x: -x[1])
-        for feat, imp in feat_imp:
-            bar = "█" * int(imp * 50)
-            print(f"  {feat:30s} {imp:.4f}  {bar}")
+    print(f"  {team}: {ratio:.3f}")
 
 # ============================================================
 # Summary
@@ -301,25 +301,21 @@ print("\n" + "=" * 65)
 print("SUMMARY")
 print("=" * 65)
 print(f"""
-IMPROVEMENTS MADE:
-  1. Added more predictors from teams.csv:
-     height, weight, age, events, prev_3_medals
+NEW FEATURES FROM athlete_events.csv:
+  - avg_athlete_experience: avg prior Olympics per athlete
+  - returning_ratio:        % of athletes who competed before
+  - female_ratio:           gender balance of the team
+  - num_sports:             number of different sports entered
+  - hist_win_rate:          historical medal-winning percentage
+  - team_size_growth:       team size change vs previous Olympics
 
-  2. Engineered NEW features from athlete_events.csv:
-     - num_sports: diversity of sports per team
-     - female_ratio: gender balance of the team
-     - returning_athlete_ratio: team experience level
-     - num_events: total events entered
-
-  3. Tried 3 different model types:
-     - Linear Regression (original)
-     - Random Forest
-     - Gradient Boosting
+MODELS TESTED: {len(configs)}
+  - Linear Regression (4 variants)
+  - Random Forest (4 variants)
+  - Gradient Boosting (2 variants)
 
 RESULTS:
-  Original MAE:    {baseline_mae:.4f}
-  Best MAE:        {best['mae']:.4f}
-  Improvement:     {(baseline_mae - best['mae']) / baseline_mae * 100:.1f}%
-
-Best model: {best['name']}
+  Baseline MAE:  {baseline_mae:.4f} (Linear Regression, 2 features)
+  Best MAE:      {best['mae']:.4f} ({best['name']})
+  Improvement:   {(baseline_mae - best['mae']) / baseline_mae * 100:.1f}%
 """)
