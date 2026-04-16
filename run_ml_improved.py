@@ -10,6 +10,7 @@ Next steps from the Dataquest tutorial:
 
 import pandas as pd
 import numpy as np
+import os
 from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error
@@ -23,7 +24,8 @@ print("=" * 65)
 print("STEP 1: Engineering features from athlete_events.csv")
 print("=" * 65)
 
-athletes = pd.read_csv("athlete_events.csv")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+athletes = pd.read_csv(os.path.join(BASE_DIR, "athlete_events.csv"))
 
 # Filter to Summer Olympics only (teams.csv is Summer only)
 athletes = athletes[athletes["Season"] == "Summer"].copy()
@@ -131,8 +133,12 @@ print("\n" + "=" * 65)
 print("STEP 2: Merging features into teams data")
 print("=" * 65)
 
-teams = pd.read_csv("teams.csv")
+teams = pd.read_csv(os.path.join(BASE_DIR, "teams.csv"))
 print(f"Original: {teams.shape[0]} rows, {teams.shape[1]} columns")
+
+teams = teams.sort_values(by=["team", "year"])
+teams["prev_medals"] = teams.groupby("team")["medals"].shift(1)
+teams["prev_3_medals"] = teams.groupby("team")["prev_medals"].rolling(window=3, min_periods=1).mean().reset_index(level=0, drop=True)
 
 # Merge all engineered features
 feature_dfs = [
