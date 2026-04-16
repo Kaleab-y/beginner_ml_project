@@ -7,6 +7,7 @@ using historical data and Linear Regression.
 """
 
 import pandas as pd
+import os
 import seaborn as sns
 import numpy as np
 from sklearn.linear_model import LinearRegression
@@ -19,7 +20,8 @@ print("=" * 60)
 print("STEP 1: Loading the data")
 print("=" * 60)
 
-teams = pd.read_csv("teams.csv")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+teams = pd.read_csv(os.path.join(BASE_DIR, "teams.csv"))
 print(f"\nDataset shape: {teams.shape}")
 print(f"\nFirst 5 rows:")
 print(teams.head())
@@ -30,8 +32,12 @@ print(f"\nColumns: {list(teams.columns)}")
 # STEP 2: Select relevant columns
 # ============================================================
 print("\n" + "=" * 60)
-print("STEP 2: Selecting relevant features")
+print("STEP 2: Feature engineering & selecting relevant features")
 print("=" * 60)
+
+# Create prev_medals: each team's medal count from the previous Olympics
+teams = teams.sort_values(by=["team", "year"])
+teams["prev_medals"] = teams.groupby("team")["medals"].shift(1)
 
 teams = teams[["team", "country", "year", "athletes", "age", "prev_medals", "medals"]]
 print(f"\nSelected columns: {list(teams.columns)}")
